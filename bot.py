@@ -10,33 +10,26 @@ import time
 # ==========================================
 # 🛡️ PYROGRAM + PY-TGCALLS COMPATIBILITY PATCH
 # ==========================================
-try:
-  import pyrogram
-  import pyrogram.errors as _pyro_errors
+import pyrogram
+import pyrogram.errors as _pyro_errors
 
-  if not hasattr(pyrogram, "crypto_executor"):
+if not hasattr(pyrogram, "crypto_executor"):
+  pyrogram.crypto_executor = object()
 
-    class _DummyCryptoExecutor:
-      pass
-
-    pyrogram.crypto_executor = _DummyCryptoExecutor()
-
-  _fallback_err = getattr(_pyro_errors, "RPCError", Exception)
-  for _err_name in (
-      "GroupcallForbidden",
-      "GroupcallInvalid",
-      "GroupcallAnonymousForbidden",
-      "GroupcallNotModified",
-      "GroupcallAlreadyStarted",
-      "GroupcallAlreadyEnded",
-      "ParticipantsForbidden",
-      "ChatAdminRequired",
-      "UserNotParticipant",
-  ):
-    if not hasattr(_pyro_errors, _err_name):
-      setattr(_pyro_errors, _err_name, _fallback_err)
-except Exception:
-  pass
+_fallback_err = getattr(_pyro_errors, "RPCError", Exception)
+for _err_name in (
+    "GroupcallForbidden",
+    "GroupcallInvalid",
+    "GroupcallAnonymousForbidden",
+    "GroupcallNotModified",
+    "GroupcallAlreadyStarted",
+    "GroupcallAlreadyEnded",
+    "ParticipantsForbidden",
+    "ChatAdminRequired",
+    "UserNotParticipant",
+):
+  if not hasattr(_pyro_errors, _err_name):
+    setattr(_pyro_errors, _err_name, _fallback_err)
 
 from aiogram import Bot, Dispatcher, F, types
 from aiogram.exceptions import TelegramBadRequest
@@ -455,30 +448,8 @@ async def ensure_vc_ready() -> bool:
       return True
     app_client = None
     try:
-      import pyrogram
-      import pyrogram.errors as pyro_errors
-
       if not hasattr(pyrogram, "crypto_executor"):
-
-        class _DummyCryptoExecutor:
-          pass
-
-        pyrogram.crypto_executor = _DummyCryptoExecutor()
-
-      fallback_err = getattr(pyro_errors, "RPCError", Exception)
-      for err_name in (
-          "GroupcallForbidden",
-          "GroupcallInvalid",
-          "GroupcallAnonymousForbidden",
-          "GroupcallNotModified",
-          "GroupcallAlreadyStarted",
-          "GroupcallAlreadyEnded",
-          "ParticipantsForbidden",
-          "ChatAdminRequired",
-          "UserNotParticipant",
-      ):
-        if not hasattr(pyro_errors, err_name):
-          setattr(pyro_errors, err_name, fallback_err)
+        pyrogram.crypto_executor = object()
 
       from pyrogram import Client
       from pytgcalls import PyTgCalls
