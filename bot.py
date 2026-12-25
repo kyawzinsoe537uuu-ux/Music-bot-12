@@ -63,6 +63,7 @@ if not BOT_TOKEN:
 
 OWNER_ID = int(os.environ.get("OWNER_ID", "6387063941"))
 DB_PATH = "bot_data.db"
+MEDIA_CACHE_DIR = "vc_media_cache"
 BRAND_NAME = "𝐒𝐇𝐀𝐃𝐎𝐖 𝕏 BOt"
 OWNER_CONTACT_URL = "https://t.me/pouk_kyaw_ma"
 
@@ -77,6 +78,8 @@ if not VC_SESSION_STRING and os.path.exists("vc_session.txt"):
       for ch in open("vc_session.txt", encoding="ascii").read()
       if ch.isascii() and not ch.isspace()
   )
+
+os.makedirs(MEDIA_CACHE_DIR, exist_ok=True)
 
 bot = Bot(token=BOT_TOKEN)
 dp = Dispatcher(storage=MemoryStorage())
@@ -340,7 +343,7 @@ async def safe_edit_message(
 
 
 # ==========================================
-# ⚡ TURBO VC STREAM, MUTE/UNMUTE, PRE-FETCH & TIMER
+# ⚡ TURBO VC STREAM, TELEGRAM MEDIA REPLY, MUTE/UNMUTE & TIMER
 # ==========================================
 def _fmt_mmss(sec: int) -> str:
   sec = max(0, int(sec))
@@ -421,6 +424,105 @@ def format_queue_added_card(
       f"- 𝖣𝗎𝗋𝖺𝗍𝗂𝗈𝗇 : {dur_str}\n"
       f"- 𝖱𝖾𝗊𝗎𝖾𝗌𝗍𝖾𝖽 𝖡𝗒 : {html.escape(requester_name)}"
   )
+
+
+def _extract_reply_media_meta(reply_msg: types.Message | None) -> dict | None:
+  if not reply_msg:
+    return None
+  if reply_msg.audio:
+    aud = reply_msg.audio
+    title = aud.title or aud.file_name or "Telegram Audio"
+    return {
+        "chat_id": reply_msg.chat.id,
+        "message_id": reply_msg.message_id,
+        "title": title,
+        "duration": int(aud.duration or 0),
+        "is_video": False,
+        "ext": os.path.splitext(aud.file_name or "")[1] or ".mp3",
+    }
+  if reply_msg.voice:
+    vc = reply_msg.voice
+    return {
+        "chat_id": reply_msg.chat.id,
+        "message_id": reply_msg.message_id,
+        "title": "Voice Message",
+        "duration": int(vc.duration or 0),
+        "is_video": False,
+        "ext": ".ogg",
+    }
+  if reply_msg.video:
+    vid = reply_msg.video
+    title = vid.file_name or "Telegram Video"
+    return {
+        "chat_id": reply_msg.chat.id,
+        "message_id": reply_msg.message_id,
+        "title": title,
+        "duration": int(vid.duration or 0),
+        "is_video": True,
+        "ext": os.path.splitext(vid.file_name or "")[1] or ".mp4",
+    }
+  if reply_msg.video_note:
+    vn = reply_msg.video_note
+    return {
+        "chat_id": reply_msg.chat.id,
+        "message_id": reply_msg.message_id,
+        "title": "Video Note",
+        "duration": int(vn.duration or 0),
+        "is_video": True,
+        "ext": ".mp4",
+    }
+  if reply_msg.document and reply_msg.document.mime_type:
+    mime = reply_msg.document.mime_type.lower()
+    fname = reply_msg.document.file_name or "Media File"
+    ext = os.path.splitext(fname)[1].lower()
+    if (
+        mime.startswith("audio/")
+        or mime.startswith("video/")
+        or ext in {".mp3", ".mp4", ".m4a", ".ogg", ".wav", ".mkv", ".webm"}
+    ):
+      return {
+          "chat_id": reply_msg.chat.id,
+          "message_id": reply_msg.message_id,
+          "title": fname,
+          "duration": 0,
+          "is_video": mime.startswith("video/")
+          or ext in {".mp4", ".mkv", ".webm"},
+          "ext": ext or ".mp3",
+      }
+  return None
+
+
+async def _download_telegram_reply_media(meta: dict) -> str:
+  if vc_app is None:
+    raise RuntimeError("VC userbot client not ready")
+  target_path = os.path.join(
+      MEDIA_CACHE_DIR, f"{meta['chat_id']}_{meta['message_id']}{meta['ext']}"
+  )
+  if os.path.exists(target_path) and os.path.getsize(target_path) > 0:
+    return target_path
+
+  pyro_msg = await asyncio.wait_for(
+      vc_app.get_messages(meta["chat_id"], meta["message_id"]), timeout=10.0
+  )
+  if not pyro_msg or pyro_msg.empty:
+    raise RuntimeError("Telegram media message ကို ဖတ်မရပါ။")
+
+  dl_path = await asyncio.wait_for(
+      pyro_msg.download(file_name=target_path), timeout=45.0
+  )
+  if not dl_path or not os.path.exists(dl_path):
+    raise RuntimeError("Telegram media download မအောင်မြင်ပါ။")
+  return dl_path
+
+
+def _cleanup_cached_files():
+  try:
+    for fname in os.listdir(MEDIA_CACHE_DIR):
+      fpath = os.path.join(MEDIA_CACHE_DIR, fname)
+      if os.path.isfile(fpath):
+        os.remove(fpath)
+  except Exception:
+    pass
 
 
 async def ensure_vc_ready() -> bool:
@@ -522,9 +624,14 @@ async def _join_and_play_vc(
 
   from pytgcalls.types import MediaStream
 
-  ff_args = "-reconnect 1 -reconnect_streamed 1 -reconnect_delay_max 5"
+  is_local_file = os.path.exists(stream_url)
+  ff_args = (
+      ""
+      if is_local_file
+      else "-reconnect 1 -reconnect_streamed 1 -reconnect_delay_max 5"
+  )
   if start_seconds > 0:
-    ff_args = f"-ss {int(start_seconds)} {ff_args}"
+    ff_args = f"-ss {int(start_seconds)} {ff_args}".strip()
 
   try:
     from pytgcalls.types import AudioQuality, VideoQuality
@@ -626,7 +733,7 @@ def _extract_vc_stream_sync(query: str, is_video: bool = False):
           else "bestaudio[ext=m4a]/bestaudio/best"
       ),
       "socket_timeout": 12,
-      "retries": 2,
+      "retries": 1,
       "skip_download": True,
       "geo_bypass": True,
       "extractor_args": {
@@ -662,6 +769,8 @@ def _extract_vc_stream_sync(query: str, is_video: bool = False):
 
 
 async def _prefetch_next_track(chat_id: int, nxt_item: dict):
+  if nxt_item.get("reply_media"):
+    return
   key = (chat_id, nxt_item["query"])
   if key in prefetched_tracks:
     return
@@ -674,7 +783,7 @@ async def _prefetch_next_track(chat_id: int, nxt_item: dict):
             nxt_item["query"],
             nxt_item.get("is_video", False),
         ),
-        timeout=20.0,
+        timeout=15.0,
     )
     prefetched_tracks[key] = data
   except Exception:
@@ -785,6 +894,7 @@ async def _auto_next_worker(
           nxt["requester"],
           nxt["is_video"],
           from_auto_next=True,
+          reply_media=nxt.get("reply_media"),
       )
   except asyncio.CancelledError:
     pass
@@ -801,8 +911,14 @@ async def _execute_vc_stream_request(
     from_auto_next: bool = False,
     from_manual_skip: bool = False,
     start_seconds: int = 0,
+    reply_media: dict | None = None,
 ):
-  media_kind = "ဇာတ်ကား/ဗီဒီယို" if is_video else "သီချင်း"
+  effective_video = (
+      bool(reply_media["is_video"]) if reply_media else bool(is_video)
+  )
+  display_query = reply_media["title"] if reply_media else query
+  media_kind = "ဇာတ်ကား/ဗီဒီယို" if effective_video else "သီချင်း"
+
   if (
       not from_auto_next
       and not from_manual_skip
@@ -810,12 +926,17 @@ async def _execute_vc_stream_request(
       and active_playback.get(chat_id, {}).get("playing")
   ):
     q = chat_queues.setdefault(chat_id, [])
-    q.append(
-        {"query": query, "requester": requester_name, "is_video": is_video}
-    )
+    q.append({
+        "query": display_query,
+        "requester": requester_name,
+        "is_video": effective_video,
+        "reply_media": reply_media,
+    })
     if len(q) == 1:
       asyncio.create_task(_prefetch_next_track(chat_id, q[0]))
-    q_card = format_queue_added_card(len(q), query, "", 0, requester_name)
+    q_card = format_queue_added_card(
+        len(q), display_query, "", 0, requester_name
+    )
     await reply_to_message.answer(
         q_card, parse_mode="HTML", reply_markup=player_control_keyboard(chat_id)
     )
@@ -826,12 +947,12 @@ async def _execute_vc_stream_request(
   active_playback[chat_id] = {
       "playing": True,
       "muted": False,
-      "query": query,
+      "query": display_query,
       "token": token,
   }
 
   status_msg = await reply_to_message.answer(
-      f"⚡ <b>{html.escape(query)}</b> ({media_kind}) ကို VC ကနေ"
+      f"⚡ <b>{html.escape(display_query)}</b> ({media_kind}) ကို VC ကနေ"
       " တန်းဖွင့်နေပါသည်...",
       parse_mode="HTML",
   )
@@ -847,39 +968,53 @@ async def _execute_vc_stream_request(
       )
       return
 
-    cache_key = (chat_id, query)
-    cached = (
-        prefetched_tracks.pop(cache_key, None) if start_seconds == 0 else None
-    )
-    if cached:
-      stream_url = cached["stream_url"]
-      title = cached["title"]
-      duration = cached["duration"]
-      thumb_url = cached["thumb_url"]
+    thumb_url = ""
+    if reply_media:
+      stream_url = await _download_telegram_reply_media(reply_media)
+      title = reply_media["title"]
+      duration = int(reply_media.get("duration") or 0)
     else:
-      loop = asyncio.get_running_loop()
-      data = await asyncio.wait_for(
-          loop.run_in_executor(None, _extract_vc_stream_sync, query, is_video),
-          timeout=20.0,
+      cache_key = (chat_id, query)
+      cached = (
+          prefetched_tracks.pop(cache_key, None)
+          if start_seconds == 0
+          else None
       )
-      stream_url = data["stream_url"]
-      title = data["title"]
-      duration = data["duration"]
-      thumb_url = data["thumb_url"]
+      if cached:
+        stream_url = cached["stream_url"]
+        title = cached["title"]
+        duration = cached["duration"]
+        thumb_url = cached["thumb_url"]
+      else:
+        loop = asyncio.get_running_loop()
+        data = await asyncio.wait_for(
+            loop.run_in_executor(
+                None, _extract_vc_stream_sync, query, effective_video
+            ),
+            timeout=15.0,
+        )
+        stream_url = data["stream_url"]
+        title = data["title"]
+        duration = data["duration"]
+        thumb_url = data["thumb_url"]
 
     last_media_by_chat[chat_id] = {
         "query": query,
         "title": title,
         "duration": duration,
         "requester": requester_name,
-        "is_video": is_video,
+        "is_video": effective_video,
+        "reply_media": reply_media,
     }
 
     vc_joined = False
     vc_err_msg = ""
     try:
       await _join_and_play_vc(
-          chat_id, stream_url, is_video=is_video, start_seconds=start_seconds
+          chat_id,
+          stream_url,
+          is_video=effective_video,
+          start_seconds=start_seconds,
       )
       vc_joined = True
     except Exception as vc_play_err:
@@ -964,8 +1099,9 @@ async def _execute_vc_stream_request(
     _cancel_tasks(chat_id)
     active_playback.pop(chat_id, None)
     await status_msg.edit_text(
-        "⏱️ <b>YouTube Link ရှာဖွေချိန် ကြာသွားပါသည်။</b> နာမည်ကို ထပ်ရိုက်ပြီး"
-        " စမ်းကြည့်ပါခင်ဗျာ။",
+        "⏱️ <b>YouTube Link ရှာဖွေချိန် ကြာသွားပါသည်။</b> Telegram ထဲက"
+        " Audio/Video ဖိုင်ကို Reply လုပ်ပြီး <code>/play</code> (သို့)"
+        " <code>/vplay</code> နှိပ်ပြီးလည်း ဖွင့်လို့ ရပါတယ်။",
         parse_mode="HTML",
     )
   except Exception as e:
@@ -1048,17 +1184,26 @@ async def cmd_song(message: types.Message):
       )
   )
   parts = message.text.split(maxsplit=1)
-  if len(parts) < 2 or not parts[1].strip():
+  query_txt = parts[1].strip() if len(parts) >= 2 else ""
+  reply_media = _extract_reply_media_meta(message.reply_to_message)
+
+  if not query_txt and not reply_media:
     return await message.answer(
         "🎵 <b>VC သီချင်းဖွင့်ရန်</b>\n"
-        "သုံးပုံ: <code>/play သီချင်းနာမည်</code> (သို့) <code>/song"
-        " သီချင်းနာမည်</code>",
+        "• <code>/play သီချင်းနာမည်</code>\n"
+        "• သို့မဟုတ် Audio / Video ဖိုင်ကို <b>Reply</b> လုပ်ပြီး"
+        " <code>/play</code> ရိုက်ပါ။",
         parse_mode="HTML",
     )
   req_name = message.from_user.full_name or message.from_user.first_name or "User"
   asyncio.create_task(
       _execute_vc_stream_request(
-          message.chat.id, message, parts[1].strip(), req_name, is_video=False
+          message.chat.id,
+          message,
+          query_txt or (reply_media["title"] if reply_media else ""),
+          req_name,
+          is_video=False,
+          reply_media=reply_media,
       )
   )
 
@@ -1072,17 +1217,26 @@ async def cmd_vplay(message: types.Message):
       )
   )
   parts = message.text.split(maxsplit=1)
-  if len(parts) < 2 or not parts[1].strip():
+  query_txt = parts[1].strip() if len(parts) >= 2 else ""
+  reply_media = _extract_reply_media_meta(message.reply_to_message)
+
+  if not query_txt and not reply_media:
     return await message.answer(
         "📹 <b>VC ဇာတ်ကား / ဗီဒီယို တက်ဖွင့်ရန်</b>\n"
-        "သုံးပုံ: <code>/vplay ဇာတ်ကားနာမည် သို့မဟုတ် Link</code> (သို့)"
-        " <code>/movie ဇာတ်ကားနာမည်</code>",
+        "• <code>/vplay ဇာတ်ကားနာမည် သို့မဟုတ် Link</code>\n"
+        "• သို့မဟုတ် Video / Audio ဖိုင်ကို <b>Reply</b> လုပ်ပြီး"
+        " <code>/vplay</code> ရိုက်ပါ။",
         parse_mode="HTML",
     )
   req_name = message.from_user.full_name or message.from_user.first_name or "User"
   asyncio.create_task(
       _execute_vc_stream_request(
-          message.chat.id, message, parts[1].strip(), req_name, is_video=True
+          message.chat.id,
+          message,
+          query_txt or (reply_media["title"] if reply_media else ""),
+          req_name,
+          is_video=True,
+          reply_media=reply_media,
       )
   )
 
@@ -1137,6 +1291,7 @@ async def cmd_seek(message: types.Message):
           last_item["is_video"],
           from_manual_skip=True,
           start_seconds=sec,
+          reply_media=last_item.get("reply_media"),
       )
   )
 
@@ -1159,6 +1314,7 @@ async def _do_manual_skip(chat_id: int, status_target):
         nxt["requester"],
         nxt["is_video"],
         from_manual_skip=True,
+        reply_media=nxt.get("reply_media"),
     )
   else:
     await status_target.answer(
@@ -1172,6 +1328,7 @@ async def _do_manual_stop(chat_id: int, status_target):
   active_playback.pop(chat_id, None)
   chat_queues[chat_id] = []
   await _stop_vc_call(chat_id)
+  _cleanup_cached_files()
   await status_target.answer(
       "⏹️ <b>ရပ်လိုက်ပါပြီ!</b> VC မှ ထွက်ပြီး Queue ကို ရှင်းလိုက်ပါပြီ။",
       parse_mode="HTML",
@@ -1467,9 +1624,10 @@ async def cb_help_music(call: types.CallbackQuery):
   text = (
       "🎬 <b>VC သီချင်း / ဇာတ်ကား / စကားပြော MUTE &amp; QUEUE</b>\n"
       "━━━━━━━━━━━━━━━━━━━━\n"
-      "• <code>/play</code> / <code>/song</code> — VC ပေါ် သီချင်းတက်ဖွင့်ရန်\n"
+      "• <code>/play</code> / <code>/song</code> — VC ပေါ် သီချင်းတက်ဖွင့်ရန်"
+      " (Audio ဖိုင် Reply ပြီးလည်း သုံးနိုင်)\n"
       "• <code>/vplay</code> / <code>/movie</code> — VC ပေါ် ဇာတ်ကား/ဗီဒီယို"
-      " တက်ဖွင့်ရန်\n"
+      " တက်ဖွင့်ရန် (Video/Audio ဖိုင် Reply ပြီးလည်း သုံးနိုင်)\n"
       "• <code>/vcmute</code> / <code>/pause</code> (သို့)"
       " <code>စကားပြောမယ်</code> — စကားပြောရန် ခေတ္တ Mute\n"
       "• <code>/vcunmute</code> / <code>/resume</code> (သို့)"
