@@ -631,7 +631,7 @@ def _extract_vc_stream_sync(query: str, is_video: bool = False):
       "geo_bypass": True,
       "extractor_args": {
           "youtube": {
-              "player_client": ["android", "web"],
+              "player_client": ["ios", "android", "web"],
           }
       },
   }
