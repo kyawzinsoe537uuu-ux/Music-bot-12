@@ -629,6 +629,11 @@ def _extract_vc_stream_sync(query: str, is_video: bool = False):
       "retries": 2,
       "skip_download": True,
       "geo_bypass": True,
+      "extractor_args": {
+          "youtube": {
+              "player_client": ["android", "web"],
+          }
+      },
   }
   with yt_dlp.YoutubeDL(ydl_opts) as ydl:
     info = ydl.extract_info(query, download=False)
