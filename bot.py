@@ -625,13 +625,13 @@ def _extract_vc_stream_sync(query: str, is_video: bool = False):
           if is_video
           else "bestaudio[ext=m4a]/bestaudio/best"
       ),
-      "socket_timeout": 10,
+      "socket_timeout": 12,
       "retries": 2,
       "skip_download": True,
       "geo_bypass": True,
       "extractor_args": {
           "youtube": {
-              "player_client": ["ios", "android", "web"],
+              "player_client": ["android", "web"],
           }
       },
   }
@@ -674,7 +674,7 @@ async def _prefetch_next_track(chat_id: int, nxt_item: dict):
             nxt_item["query"],
             nxt_item.get("is_video", False),
         ),
-        timeout=10.0,
+        timeout=20.0,
     )
     prefetched_tracks[key] = data
   except Exception:
@@ -860,7 +860,7 @@ async def _execute_vc_stream_request(
       loop = asyncio.get_running_loop()
       data = await asyncio.wait_for(
           loop.run_in_executor(None, _extract_vc_stream_sync, query, is_video),
-          timeout=12.0,
+          timeout=20.0,
       )
       stream_url = data["stream_url"]
       title = data["title"]
