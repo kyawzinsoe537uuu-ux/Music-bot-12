@@ -8,8 +8,14 @@ import threading
 import time
 
 # ==========================================
-# 🛡️ PYROGRAM + PY-TGCALLS COMPATIBILITY PATCH
+# 🛡️ EVENT LOOP + PYROGRAM + PY-TGCALLS COMPATIBILITY PATCH
 # ==========================================
+try:
+  asyncio.get_event_loop()
+except RuntimeError:
+  _boot_loop = asyncio.new_event_loop()
+  asyncio.set_event_loop(_boot_loop)
+
 import pyrogram
 import pyrogram.errors as _pyro_errors
 
